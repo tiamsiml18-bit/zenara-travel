@@ -201,12 +201,18 @@ export type QuotationPdfData = Awaited<ReturnType<typeof getQuotationPdfData>>;
 // Detailed Itinerary PDF data — a completely separate document from the
 // quotation PDF above. Shares only the agency_settings lookup (logo,
 // contact info, footer defaults); everything else is read through
-// getInheritedQuotationData() (bookings.quotation_version_id, never
-// quotations.current_version_id) plus the itinerary's own operational
-// tables. Nothing here is ever reused by, or shared with, the quotation
+// getInheritedQuotationData() (the quotation's latest sent/confirmed
+// version, else the booking's own) with the agent's per-itinerary edits
+// laid on top (buildEffectiveTripContent), plus the itinerary's own
+// operational tables. Nothing here is ever reused by, or shared with, the quotation
 // PDF's render path.
 // ============================================================================
-import { getInheritedQuotationData } from './detailed-itineraries';
+import {
+  getInheritedQuotationData,
+  loadAlignedOperationalDetails,
+  buildEffectiveTripContent,
+  type ItineraryEditColumns,
+} from './detailed-itineraries';
 
 export async function getDetailedItineraryPdfData(supabase: SupabaseClient, detailedItineraryId: string) {
   const { data: parent, error } = await supabase
@@ -215,22 +221,16 @@ export async function getDetailedItineraryPdfData(supabase: SupabaseClient, deta
       `id, booking_id, status, sent_at,
        airport_instructions, contact_instructions, important_reminders, guide_instructions,
        hotel_address, hotel_phone, hotel_checkin_info, hotel_confirmation_number, hotel_booking_number, hotel_pin,
-       custom_notes`
+       custom_notes,
+       hotel_name_override, cabin_baggage, checked_baggage,
+       inclusions_override, exclusions_override, flights_override, days_override, edited_source_version_id`
     )
     .eq('id', detailedItineraryId)
     .single();
   if (error || !parent) throw new Error('Detailed itinerary not found.');
 
-  const [inherited, { data: flightDetails }, { data: dailyDetails }, { data: transfers }, { data: agency }] = await Promise.all([
+  const [inherited, { data: transfers }, { data: agency }] = await Promise.all([
     getInheritedQuotationData(supabase, parent.booking_id as string),
-    supabase
-      .from('detailed_itinerary_flight_details')
-      .select('quotation_flight_segment_id, booking_reference, terminal, special_instructions')
-      .eq('detailed_itinerary_id', detailedItineraryId),
-    supabase
-      .from('detailed_itinerary_daily_details')
-      .select('quotation_itinerary_day_id, pickup_time, meeting_point, meals, free_time, operational_notes')
-      .eq('detailed_itinerary_id', detailedItineraryId),
     supabase
       .from('detailed_itinerary_transfers')
       .select('pickup_location, pickup_time, driver_guide_name, contact_number, meeting_point, vehicle_info')
@@ -239,8 +239,10 @@ export async function getDetailedItineraryPdfData(supabase: SupabaseClient, deta
     supabase.from('agency_settings').select('*').limit(1).single(),
   ]);
 
-  const flightDetailBySegmentId = new Map((flightDetails ?? []).map((f) => [f.quotation_flight_segment_id as string, f]));
-  const dailyDetailByDayId = new Map((dailyDetails ?? []).map((d) => [d.quotation_itinerary_day_id as string, d]));
+  const { flightDetails, dailyDetails } = await loadAlignedOperationalDetails(supabase, detailedItineraryId, inherited);
+  const effective = buildEffectiveTripContent(inherited, parent as unknown as ItineraryEditColumns, flightDetails, dailyDetails);
+
+  const orNull = (v: string) => (v.trim() === '' ? null : v);
 
   return {
     status: parent.status as string,
@@ -251,38 +253,38 @@ export async function getDetailedItineraryPdfData(supabase: SupabaseClient, deta
     client: inherited.client,
     consultant: inherited.consultant,
     trip: inherited.trip,
-    // Day-by-day, each inherited quotation day merged with its optional
-    // operational overlay — never duplicated, read live and joined here.
-    itinerary: inherited.itinerary.map((day) => {
-      const detail = dailyDetailByDayId.get(day.id);
-      return {
-        dayNumber: day.dayNumber,
-        dayDate: day.dayDate,
-        title: day.title,
-        description: day.description,
-        activities: day.activities,
-        pickupTime: (detail?.pickup_time as string | null) ?? null,
-        meetingPoint: (detail?.meeting_point as string | null) ?? null,
-        meals: (detail?.meals as string | null) ?? null,
-        freeTime: (detail?.free_time as string | null) ?? null,
-        operationalNotes: (detail?.operational_notes as string | null) ?? null,
-      };
-    }),
-    flightSegments: inherited.flightSegments.map((seg) => {
-      const detail = flightDetailBySegmentId.get(seg.id);
-      return {
-        airline: seg.airline,
-        flightNumber: seg.flightNumber,
-        departureTime: seg.departureTime,
-        arrivalTime: seg.arrivalTime,
-        route: seg.route,
-        bookingReference: (detail?.booking_reference as string | null) ?? null,
-        terminal: (detail?.terminal as string | null) ?? null,
-        specialInstructions: (detail?.special_instructions as string | null) ?? null,
-      };
-    }),
+    // Day-by-day: the quotation's days with the agent's edits and the
+    // operational overlay already merged (see buildEffectiveTripContent).
+    itinerary: effective.days.map((day) => ({
+      dayNumber: day.dayNumber,
+      dayDate: day.dayDate,
+      title: day.title,
+      description: orNull(day.description),
+      activities: day.activities,
+      pickupTime: orNull(day.pickupTime),
+      meetingPoint: orNull(day.meetingPoint),
+      meals: orNull(day.meals),
+      freeTime: orNull(day.freeTime),
+      operationalNotes: orNull(day.operationalNotes),
+    })),
+    flightSegments: effective.flights.map((f) => ({
+      airline: f.airline,
+      flightNumber: f.flightNumber,
+      departureTime: f.departureTime,
+      arrivalTime: f.arrivalTime,
+      route: f.route,
+      bookingReference: orNull(f.bookingReference),
+      terminal: orNull(f.terminal),
+      specialInstructions: orNull(f.specialInstructions),
+    })),
+    baggage: {
+      cabin: orNull(effective.cabinBaggage),
+      checked: orNull(effective.checkedBaggage),
+    },
+    inclusions: effective.inclusions,
+    exclusions: effective.exclusions,
     hotel: {
-      name: inherited.trip.hotelName,
+      name: orNull(effective.hotelName),
       address: parent.hotel_address as string | null,
       phone: parent.hotel_phone as string | null,
       checkinInfo: parent.hotel_checkin_info as string | null,

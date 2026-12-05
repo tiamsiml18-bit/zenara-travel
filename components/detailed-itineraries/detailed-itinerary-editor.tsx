@@ -4,8 +4,9 @@ import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { StatusBadge } from '@/components/ui/status-badge';
 import { saveDetailedItineraryAction, transitionDetailedItineraryStatusAction } from '@/app/(app)/detailed-itineraries/actions';
-import type { DetailedItineraryStatus } from '@/lib/validation/detailed-itinerary';
-import type { InheritedQuotationData } from '@/lib/services/detailed-itineraries';
+import { editStatusNotice, type DetailedItineraryStatus } from '@/lib/validation/detailed-itinerary';
+import type { InheritedQuotationData, EffectiveTripContent } from '@/lib/services/detailed-itineraries';
+import { TripDetailsPanel, type TripMessage } from './trip-details-panel';
 
 function formatDate(d?: string | null) {
   if (!d) return '—';
@@ -28,15 +29,7 @@ interface DetailProp {
   hotel_pin: string | null;
   custom_notes: string | null;
   inherited: InheritedQuotationData;
-  flightDetails: { quotation_flight_segment_id: string; booking_reference: string | null; terminal: string | null; special_instructions: string | null }[];
-  dailyDetails: {
-    quotation_itinerary_day_id: string;
-    pickup_time: string | null;
-    meeting_point: string | null;
-    meals: string | null;
-    free_time: string | null;
-    operational_notes: string | null;
-  }[];
+  effective: EffectiveTripContent;
   transfers: {
     id: string;
     pickup_location: string | null;
@@ -85,6 +78,8 @@ export function DetailedItineraryEditor({ detail }: { detail: DetailProp }) {
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
   const [message, setMessage] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
+  const [editingTrip, setEditingTrip] = useState(false);
+  const [tripMessage, setTripMessage] = useState<TripMessage | null>(null);
 
   const [airportInstructions, setAirportInstructions] = useState(detail.airport_instructions ?? '');
   const [contactInstructions, setContactInstructions] = useState(detail.contact_instructions ?? '');
@@ -100,34 +95,6 @@ export function DetailedItineraryEditor({ detail }: { detail: DetailProp }) {
 
   const [customNotes, setCustomNotes] = useState(detail.custom_notes ?? '');
 
-  const flightDetailById = new Map(detail.flightDetails.map((f) => [f.quotation_flight_segment_id, f]));
-  const [flightRows, setFlightRows] = useState(
-    detail.inherited.flightSegments.map((seg) => {
-      const existing = flightDetailById.get(seg.id);
-      return {
-        quotationFlightSegmentId: seg.id,
-        bookingReference: existing?.booking_reference ?? '',
-        terminal: existing?.terminal ?? '',
-        specialInstructions: existing?.special_instructions ?? '',
-      };
-    })
-  );
-
-  const dailyDetailById = new Map(detail.dailyDetails.map((d) => [d.quotation_itinerary_day_id, d]));
-  const [dayRows, setDayRows] = useState(
-    detail.inherited.itinerary.map((day) => {
-      const existing = dailyDetailById.get(day.id);
-      return {
-        quotationItineraryDayId: day.id,
-        pickupTime: existing?.pickup_time ?? '',
-        meetingPoint: existing?.meeting_point ?? '',
-        meals: existing?.meals ?? '',
-        freeTime: existing?.free_time ?? '',
-        operationalNotes: existing?.operational_notes ?? '',
-      };
-    })
-  );
-
   const [transferRows, setTransferRows] = useState(
     detail.transfers.map((t) => ({
       pickupLocation: t.pickup_location ?? '',
@@ -139,12 +106,6 @@ export function DetailedItineraryEditor({ detail }: { detail: DetailProp }) {
     }))
   );
 
-  function updateFlightRow(i: number, patch: Partial<(typeof flightRows)[number]>) {
-    setFlightRows((rows) => rows.map((r, idx) => (idx === i ? { ...r, ...patch } : r)));
-  }
-  function updateDayRow(i: number, patch: Partial<(typeof dayRows)[number]>) {
-    setDayRows((rows) => rows.map((r, idx) => (idx === i ? { ...r, ...patch } : r)));
-  }
   function updateTransferRow(i: number, patch: Partial<(typeof transferRows)[number]>) {
     setTransferRows((rows) => rows.map((r, idx) => (idx === i ? { ...r, ...patch } : r)));
   }
@@ -176,15 +137,14 @@ export function DetailedItineraryEditor({ detail }: { detail: DetailProp }) {
           hotelPin,
           customNotes,
         },
-        flightDetails: flightRows,
-        dailyDetails: dayRows,
         transfers: transferRows,
       });
       if (!result.ok) {
         setMessage({ type: 'error', text: result.error });
         return;
       }
-      setMessage({ type: 'ok', text: 'Saved.' });
+      const notice = editStatusNotice(detail.status);
+      setMessage({ type: 'ok', text: notice ? `Saved. ${notice}` : 'Saved.' });
       router.refresh();
     });
   }
@@ -236,7 +196,7 @@ export function DetailedItineraryEditor({ detail }: { detail: DetailProp }) {
             <span className="text-ink-500">Package:</span> <span className="text-ink-900">{inherited.packageName ?? '—'}</span>
           </div>
           <div>
-            <span className="text-ink-500">Hotel:</span> <span className="text-ink-900">{inherited.trip.hotelName ?? '—'}</span>
+            <span className="text-ink-500">Hotel:</span> <span className="text-ink-900">{detail.effective.hotelName || '—'}</span>
           </div>
         </div>
       </div>
@@ -268,6 +228,16 @@ export function DetailedItineraryEditor({ detail }: { detail: DetailProp }) {
         </a>
         <button
           type="button"
+          onClick={() => {
+            setEditingTrip(true);
+            document.getElementById('trip-details')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }}
+          className="rounded-md border border-harbor-600 px-4 py-2 text-sm font-medium text-harbor-700 hover:bg-sand-100"
+        >
+          Edit Trip Details
+        </button>
+        <button
+          type="button"
           onClick={handleSave}
           disabled={isPending}
           className="rounded-md bg-harbor-600 px-4 py-2 text-sm font-medium text-sand-50 hover:bg-harbor-700 disabled:opacity-60"
@@ -291,6 +261,25 @@ export function DetailedItineraryEditor({ detail }: { detail: DetailProp }) {
         ))}
       </div>
 
+      {/* Trip Details — hotel name, baggage, flights, inclusions/exclusions and the
+          daily itinerary. Read-only until "Edit Trip Details" is pressed; edits are
+          stored on this itinerary only. */}
+      <TripDetailsPanel
+        key={JSON.stringify(detail.effective)}
+        detailId={detail.id}
+        status={detail.status}
+        effective={detail.effective}
+        source={{
+          quotationNumber: inherited.quotationNumber,
+          versionNumber: inherited.sourceVersion.versionNumber,
+          isBookingVersion: inherited.sourceVersion.isBookingVersion,
+        }}
+        editing={editingTrip}
+        onEditingChange={setEditingTrip}
+        message={tripMessage}
+        onMessage={setTripMessage}
+      />
+
       {/* Travel Reminders */}
       <section className="rounded-lg border border-sand-200 bg-surface p-5">
         <h2 className="mb-3 font-display text-base font-semibold text-ink-900">Travel Reminders</h2>
@@ -306,7 +295,7 @@ export function DetailedItineraryEditor({ detail }: { detail: DetailProp }) {
       <section className="rounded-lg border border-sand-200 bg-surface p-5">
         <h2 className="mb-1 font-display text-base font-semibold text-ink-900">Hotel</h2>
         <p className="mb-3 text-xs text-ink-500">
-          Hotel name ({inherited.trip.hotelName ?? '—'}) comes from the quotation and can&apos;t be edited here.
+          Hotel name ({detail.effective.hotelName || '—'}) is edited under Trip Details below. These are the hotel&apos;s contact and booking details.
         </p>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <Field label="Address" value={hotelAddress} onChange={setHotelAddress} />
@@ -317,38 +306,6 @@ export function DetailedItineraryEditor({ detail }: { detail: DetailProp }) {
           <Field label="PIN / Access Code" value={hotelPin} onChange={setHotelPin} />
         </div>
       </section>
-
-      {/* Flights */}
-      {flightRows.length > 0 && (
-        <section className="rounded-lg border border-sand-200 bg-surface p-5">
-          <h2 className="mb-3 font-display text-base font-semibold text-ink-900">Flights</h2>
-          <div className="space-y-4">
-            {inherited.flightSegments.map((seg, i) => (
-              <div key={seg.id} className="rounded-md border border-sand-100 p-3">
-                <p className="mb-2 text-sm font-medium text-ink-900">
-                  {seg.airline} {seg.flightNumber} — {seg.route}{' '}
-                  <span className="font-normal text-ink-500">
-                    ({seg.departureTime} → {seg.arrivalTime})
-                  </span>
-                </p>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  <Field
-                    label="Booking Reference / PNR"
-                    value={flightRows[i]!.bookingReference}
-                    onChange={(v) => updateFlightRow(i, { bookingReference: v })}
-                  />
-                  <Field label="Terminal" value={flightRows[i]!.terminal} onChange={(v) => updateFlightRow(i, { terminal: v })} />
-                  <Field
-                    label="Special Instructions"
-                    value={flightRows[i]!.specialInstructions}
-                    onChange={(v) => updateFlightRow(i, { specialInstructions: v })}
-                  />
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
 
       {/* Transfers */}
       <section className="rounded-lg border border-sand-200 bg-surface p-5">
@@ -377,32 +334,6 @@ export function DetailedItineraryEditor({ detail }: { detail: DetailProp }) {
             </div>
           ))}
           {transferRows.length === 0 && <p className="text-sm text-ink-500">No transfers added yet.</p>}
-        </div>
-      </section>
-
-      {/* Daily Itinerary */}
-      <section className="rounded-lg border border-sand-200 bg-surface p-5">
-        <h2 className="mb-3 font-display text-base font-semibold text-ink-900">Daily Itinerary</h2>
-        <div className="space-y-4">
-          {inherited.itinerary.map((day, i) => (
-            <div key={day.id} className="rounded-md border border-sand-100 p-3">
-              <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-harbor-700">Day {day.dayNumber}</p>
-              <p className="mb-2 text-sm font-medium text-ink-900">{day.title}</p>
-              {day.description && <p className="mb-2 text-sm text-ink-700">{day.description}</p>}
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <Field label="Pickup Time" value={dayRows[i]!.pickupTime} onChange={(v) => updateDayRow(i, { pickupTime: v })} />
-                <Field label="Meeting Point" value={dayRows[i]!.meetingPoint} onChange={(v) => updateDayRow(i, { meetingPoint: v })} />
-                <Field label="Meals" value={dayRows[i]!.meals} onChange={(v) => updateDayRow(i, { meals: v })} />
-                <Field label="Free Time" value={dayRows[i]!.freeTime} onChange={(v) => updateDayRow(i, { freeTime: v })} />
-                <Field
-                  label="Operational Notes"
-                  value={dayRows[i]!.operationalNotes}
-                  onChange={(v) => updateDayRow(i, { operationalNotes: v })}
-                  textarea
-                />
-              </div>
-            </div>
-          ))}
         </div>
       </section>
 

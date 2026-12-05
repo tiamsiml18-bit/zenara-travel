@@ -6,6 +6,9 @@ import { requireUser } from '@/lib/auth/session';
 import {
   operationalFieldsSchema,
   statusTransitionSchema,
+  tripDetailsSchema,
+  resetTripSectionsSchema,
+  type TripDetailsInput,
   type OperationalFieldsInput,
   type FlightDetailInput,
   type DailyDetailInput,
@@ -13,6 +16,7 @@ import {
   type DetailedItineraryStatus,
 } from '@/lib/validation/detailed-itinerary';
 import * as detailedItinerariesService from '@/lib/services/detailed-itineraries';
+import type { TripSection } from '@/lib/services/detailed-itineraries';
 
 export type ActionResult<T = undefined> = { ok: true; data?: T } | { ok: false; error: string };
 
@@ -25,10 +29,11 @@ export type ActionResult<T = undefined> = { ok: true; data?: T } | { ok: false; 
  */
 export async function saveDetailedItineraryAction(input: {
   operational: OperationalFieldsInput;
-  flightDetails: FlightDetailInput[];
-  dailyDetails: DailyDetailInput[];
+  /** Omitted when the flights (or days) have been customized in Trip Details — those carry their own operational fields, and the stored rows must be left alone. */
+  flightDetails?: FlightDetailInput[];
+  dailyDetails?: DailyDetailInput[];
   transfers: TransferInput[];
-}): Promise<ActionResult> {
+}): Promise<ActionResult<{ status: DetailedItineraryStatus }>> {
   const user = await requireUser();
   const parsed = operationalFieldsSchema.safeParse(input.operational);
   if (!parsed.success) {
@@ -37,15 +42,62 @@ export async function saveDetailedItineraryAction(input: {
 
   const supabase = await createSupabaseServerClient();
   try {
-    await detailedItinerariesService.updateOperationalFields(supabase, parsed.data, user.id);
-    await detailedItinerariesService.replaceFlightDetails(supabase, parsed.data.detailedItineraryId, input.flightDetails, user.id);
-    await detailedItinerariesService.replaceDailyDetails(supabase, parsed.data.detailedItineraryId, input.dailyDetails, user.id);
+    const { status } = await detailedItinerariesService.updateOperationalFields(supabase, parsed.data, user.id);
+    if (input.flightDetails) {
+      await detailedItinerariesService.replaceFlightDetails(supabase, parsed.data.detailedItineraryId, input.flightDetails, user.id);
+    }
+    if (input.dailyDetails) {
+      await detailedItinerariesService.replaceDailyDetails(supabase, parsed.data.detailedItineraryId, input.dailyDetails, user.id);
+    }
     await detailedItinerariesService.replaceTransfers(supabase, parsed.data.detailedItineraryId, input.transfers, user.id);
     revalidatePath(`/detailed-itineraries/${parsed.data.detailedItineraryId}`);
     revalidatePath('/detailed-itineraries');
-    return { ok: true };
+    return { ok: true, data: { status } };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Failed to save the detailed itinerary.' };
+  }
+}
+
+/**
+ * Saves the agent's edits to this one itinerary's trip details (hotel name,
+ * baggage, flights, inclusions/exclusions, daily itinerary). Never writes to
+ * a quotation or booking — see saveTripDetails().
+ */
+export async function saveTripDetailsAction(input: TripDetailsInput): Promise<ActionResult<{ status: DetailedItineraryStatus }>> {
+  const user = await requireUser();
+  const parsed = tripDetailsSchema.safeParse(input);
+  if (!parsed.success) {
+    return { ok: false, error: parsed.error.issues[0]?.message ?? 'Invalid input.' };
+  }
+
+  const supabase = await createSupabaseServerClient();
+  try {
+    const { status } = await detailedItinerariesService.saveTripDetails(supabase, parsed.data, user.id);
+    revalidatePath(`/detailed-itineraries/${parsed.data.detailedItineraryId}`);
+    revalidatePath('/detailed-itineraries');
+    return { ok: true, data: { status } };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Failed to save trip details.' };
+  }
+}
+
+/** Makes the chosen sections follow the quotation again, discarding this itinerary's edits to them. */
+export async function resetTripSectionsAction(input: {
+  detailedItineraryId: string;
+  sections: TripSection[];
+}): Promise<ActionResult<{ status: DetailedItineraryStatus }>> {
+  const user = await requireUser();
+  const parsed = resetTripSectionsSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: 'Invalid request.' };
+
+  const supabase = await createSupabaseServerClient();
+  try {
+    const { status } = await detailedItinerariesService.resetTripSections(supabase, parsed.data.detailedItineraryId, parsed.data.sections, user.id);
+    revalidatePath(`/detailed-itineraries/${parsed.data.detailedItineraryId}`);
+    revalidatePath('/detailed-itineraries');
+    return { ok: true, data: { status } };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Failed to reset trip details.' };
   }
 }
 

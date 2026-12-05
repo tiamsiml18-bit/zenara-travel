@@ -144,17 +144,33 @@ function InfoField({ label, value, width }: { label: string; value: string; widt
 }
 
 export function DetailedItineraryPdfDocument({ data }: { data: DetailedItineraryPdfData }) {
-  const { agency, client, consultant, trip, itinerary, flightSegments, hotel, travelReminders, transfers, customNotes, bookingNumber, packageName } =
-    data;
+  const {
+    agency,
+    client,
+    consultant,
+    trip,
+    itinerary,
+    flightSegments,
+    baggage,
+    inclusions,
+    exclusions,
+    hotel,
+    travelReminders,
+    transfers,
+    customNotes,
+    bookingNumber,
+    packageName,
+  } = data;
 
   const hasTravelReminders = Boolean(
     travelReminders.airportInstructions || travelReminders.contactInstructions || travelReminders.importantReminders || travelReminders.guideInstructions
   );
   const hasHotelDetail = Boolean(
-    hotel.address || hotel.phone || hotel.checkinInfo || hotel.confirmationNumber || hotel.bookingNumber || hotel.pin
+    hotel.name || hotel.address || hotel.phone || hotel.checkinInfo || hotel.confirmationNumber || hotel.bookingNumber || hotel.pin
   );
   const hasFlightDetail = flightSegments.length > 0;
   const hasTransfers = transfers.length > 0;
+  const hasBaggage = Boolean(baggage.cabin || baggage.checked);
 
   return (
     <Document title={`Detailed Itinerary — ${bookingNumber}`}>
@@ -239,6 +255,16 @@ export function DetailedItineraryPdfDocument({ data }: { data: DetailedItinerary
             </View>
           )}
 
+          {hasBaggage && (
+            <View style={styles.sectionBlock}>
+              <Text style={styles.sectionTitle}>Baggage Allowance</Text>
+              <View style={styles.sectionCard}>
+                <Field label="Cabin" value={baggage.cabin} />
+                <Field label="Checked" value={baggage.checked} />
+              </View>
+            </View>
+          )}
+
           {hasTransfers && (
             <View style={styles.sectionBlock}>
               <Text style={styles.sectionTitle}>Transfers</Text>
@@ -310,6 +336,30 @@ export function DetailedItineraryPdfDocument({ data }: { data: DetailedItinerary
               );
             })}
           </View>
+
+          {inclusions.length > 0 && (
+            <View style={styles.sectionBlock}>
+              <Text style={styles.sectionTitle}>Inclusions</Text>
+              {inclusions.map((item, i) => (
+                <View key={i} style={styles.activityRow}>
+                  <Text style={styles.activityBullet}>•</Text>
+                  <Text style={styles.activityText}>{item}</Text>
+                </View>
+              ))}
+            </View>
+          )}
+
+          {exclusions.length > 0 && (
+            <View style={styles.sectionBlock}>
+              <Text style={styles.sectionTitle}>Exclusions</Text>
+              {exclusions.map((item, i) => (
+                <View key={i} style={styles.activityRow}>
+                  <Text style={styles.activityBullet}>•</Text>
+                  <Text style={styles.activityText}>{item}</Text>
+                </View>
+              ))}
+            </View>
+          )}
 
           {customNotes && (
             <View style={styles.sectionBlock}>
